@@ -1,40 +1,163 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { api, setToken, type User, type Friend } from './api';
-import { Avatar, Empty, ErrorNotice, Logo } from './ui';
-import Feed from './Feed';
+import { useCallback, useEffect, useState } from 'react';
+import { api, getToken, setToken, type Friend, type Notice, type User } from './api';
+import Auth, { type AuthMode } from './Auth';
 import Chat from './Chat';
-import { People, Profile, Notifications, Market, Moderation } from './Panels';
+import Feed from './Feed';
+import { Icon, type IconName } from './icons';
+import { Market, Moderation, Notifications, People, Profile } from './Panels';
+import { Avatar, ErrorNotice, Logo, Motif, visibilityIcons, visibilityLabels } from './ui';
 
-type AuthResponse={access_token:string;user:User};
-function Auth({onLogin,resetToken}:{onLogin:(value:AuthResponse)=>void;resetToken?:string}) {
-  const [mode,setMode]=useState<'login'|'register'|'forgot'|'reset'>(resetToken?'reset':'login');
-  const [error,setError]=useState('');const [notice,setNotice]=useState('');const [busy,setBusy]=useState(false);
-  const formRef=useRef<HTMLFormElement>(null);
-  useEffect(()=>{if(resetToken)setMode('reset');},[resetToken]);
-  async function submit(event:FormEvent<HTMLFormElement>) {
-    event.preventDefault();setError('');setNotice('');setBusy(true);
-    const data=new FormData(event.currentTarget);
-    try{
-      if(mode==='forgot'){const r=await api<{detail:string}>('/auth/forgot-password',{method:'POST',body:JSON.stringify({email:data.get('email')})});setNotice(r.detail);}
-      else if(mode==='reset'){const r=await api<{detail:string}>('/auth/reset-password',{method:'POST',body:JSON.stringify({token:resetToken,password:data.get('password')})});setNotice(r.detail);setMode('login');location.hash='/comunitate';}
-      else {const payload=mode==='register'?{username:String(data.get('username')).toLowerCase().trim(),display_name:data.get('display_name'),email:data.get('email')||null,password:data.get('password')}:{username:data.get('username'),password:data.get('password')};onLogin(await api<AuthResponse>('/auth/'+mode,{method:'POST',body:JSON.stringify(payload)}));}
-    }catch(error){setError((error as Error).message);}finally{setBusy(false);}
-  }
-  return <div className="auth-layout"><section className="auth-story"><p className="eyebrow">Bun venit în comunitate</p><h1>Un loc pentru tine.<br/><em>Și pentru oamenii tăi.</em></h1><p>Conversații, idei și legături. Cu libertatea de a alege ce împărtășești și cu cine.</p><div className="auth-art" aria-hidden="true">☺ <span>♡</span> ☺</div><p className="muted">Versiune locală pentru testare.</p></section><section className="panel auth-panel"><h2>{mode==='register'?'Fă parte din poveste':mode==='forgot'?'Ai uitat parola?':mode==='reset'?'Alege o parolă nouă':'Ne bucurăm să te vedem'}</h2><p className="muted">{mode==='register'?'Creează-ți contul și începe prima conversație.':mode==='login'?'Intră în contul tău Liberi laolaltă.':'Introdu datele de mai jos pentru recuperare.'}</p><form ref={formRef} onSubmit={submit}>
-    {mode==='register'&&<label>Numele afișat<input name="display_name" autoComplete="name" minLength={2} maxLength={60} required/></label>}
-    {(mode==='login'||mode==='register')&&<label>Nume de utilizator<input name="username" autoComplete="username" pattern={mode==='register'?'[a-z0-9_]{3,30}':undefined} title="3–30 de litere mici, cifre sau _" maxLength={30} required/></label>}
-    {(mode==='register'||mode==='forgot')&&<label>E-mail<input name="email" type="email" autoComplete="email" required/></label>}
-    {mode!=='forgot'&&<label>Parolă<input name="password" type="password" autoComplete={mode==='login'?'current-password':'new-password'} minLength={mode==='login'?1:12} maxLength={128} required/>{mode!=='login'&&<small>Cel puțin 12 caractere.</small>}</label>}
-    <ErrorNotice message={error}/>{notice&&<p role="status" className="success-notice">{notice}</p>}<button className="button primary" disabled={busy}>{busy?'Se verifică…':mode==='register'?'Creează cont':mode==='forgot'?'Trimite instrucțiunile':mode==='reset'?'Salvează parola':'Intră în cont'}</button>
-    </form><div className="auth-switch">{mode!=='register'&&<button className="text-button" onClick={()=>{setMode('register');setError('');setNotice('');formRef.current?.reset();}}>Creează un cont nou</button>}{mode!=='login'&&<button className="text-button" onClick={()=>{setMode('login');setError('');setNotice('');}}>Am deja cont</button>}{mode==='login'&&<button className="text-button" onClick={()=>{setMode('forgot');setError('');}}>Am uitat parola</button>}</div></section></div>;
+type Tab = 'feed' | 'people' | 'chat' | 'market' | 'profile' | 'notifications' | 'moderation';
+const navigation: {id: Tab; label: string; icon: IconName}[] = [
+  {id: 'feed', label: 'Noutăți', icon: 'home'},
+  {id: 'people', label: 'Prieteni', icon: 'users'},
+  {id: 'chat', label: 'Mesaje', icon: 'chat'},
+  {id: 'market', label: 'Piață', icon: 'store'},
+  {id: 'profile', label: 'Profil', icon: 'user'},
+];
+
+function Aside({friends, openPeople}: {friends: Friend[]; openPeople: () => void}) {
+  const incoming = friends.filter(friend => friend.status === 'pending' && friend.incoming);
+  return (
+    <aside className="aside" aria-label="Informații">
+      <section className="card">
+        <h2 className="card-title">Cereri de prietenie</h2>
+        {incoming.length ? (
+          <>
+            <ul className="mini-list">
+              {incoming.slice(0, 4).map(friend => (
+                <li key={friend.user.id}><Avatar user={friend.user} size="sm" /><span>{friend.user.display_name}</span></li>
+              ))}
+            </ul>
+            <button className="button button-secondary button-block" onClick={openPeople}>Vezi cererile ({incoming.length})</button>
+          </>
+        ) : <p className="muted small">Nicio cerere nouă. Caută oameni pe care îi cunoști în secțiunea Prieteni.</p>}
+      </section>
+      <section className="card">
+        <h2 className="card-title">Cine vede ce postezi</h2>
+        <ul className="legend">
+          {(['public', 'friends', 'private'] as const).map(key => (
+            <li key={key}><Icon name={visibilityIcons[key]} size={18} /><span><strong>{visibilityLabels[key]}</strong>
+              {key === 'public' ? ' — oricine din comunitate' : key === 'friends' ? ' — doar prietenii acceptați' : ' — nimeni altcineva'}</span></li>
+          ))}
+        </ul>
+      </section>
+      <div className="aside-motto">
+        <Motif />
+        <p>Împreună, liberi<br />și în siguranță.</p>
+      </div>
+    </aside>
+  );
 }
-const tabs=[['feed','Noutăți','☷'],['people','Prieteni','♧'],['chat','Mesaje','☏'],['market','Piață','▧'],['notifications','Notificări','♧'],['profile','Profilul meu','☺']] as const;
-export default function Community({resetToken}:{resetToken?:string}) {
- const [user,setUser]=useState<User|null>(null);const [tab,setTab]=useState('feed');const [friends,setFriends]=useState<Friend[]>([]);const [chatWith,setChatWith]=useState<User|null>(null);const [notice,setNotice]=useState('');
- const loadFriends=useCallback(async()=>{try{setFriends(await api<Friend[]>('/friends'));}catch(error){setNotice((error as Error).message);}},[]);
- useEffect(()=>{const expired=()=>{setUser(null);setFriends([]);setNotice('Sesiunea a expirat. Intră din nou în cont.');};window.addEventListener('session-expired',expired);return()=>window.removeEventListener('session-expired',expired);},[]);
- useEffect(()=>{if(user)void loadFriends();},[user?.id,loadFriends]);
- const enterChat=(person:User)=>{setChatWith(person);setTab('chat');};
- async function logout(){try{await api('/auth/logout',{method:'POST'});}catch{}setToken('');setUser(null);setFriends([]);setChatWith(null);setNotice('Ai ieșit din cont.');}
- return <div className={'community theme-'+(user?.theme||'padure')}><header className="community-header"><Logo/><div className="header-actions">{user?<><span className="current-name">{user.display_name}</span><button className="ghost" onClick={logout}>Ieși din cont</button></>:<a href="#acasa">Despre proiect</a>}</div></header>{!user?<><p className="auth-status" role="status">{notice}</p><Auth resetToken={resetToken} onLogin={response=>{setToken(response.access_token);setUser(response.user);setNotice('');setTab('feed');}}/></>:<div className="community-layout"><aside className="community-sidebar"><div className="side-profile"><Avatar user={user}/><strong>{user.display_name}</strong><span>@{user.username}</span></div><nav aria-label="Comunitate">{tabs.map(([id,label,icon])=><button key={id} className={tab===id?'active':''} aria-current={tab===id?'page':undefined} onClick={()=>{setTab(id);setNotice('');}}><span aria-hidden="true">{icon}</span>{label}</button>)}{user.is_admin&&<button className={tab==='moderation'?'active':''} onClick={()=>setTab('moderation')}>Moderare</button>}</nav><p className="side-motto">Împreună, liberi<br/>și în siguranță.</p></aside><main className="community-content"><ErrorNotice message={notice}/>{tab==='feed'&&<Feed user={user}/>} {tab==='people'&&<People user={user} friends={friends} refresh={loadFriends} openChat={enterChat}/>} {tab==='chat'&&<Chat user={user} friends={friends.filter(f=>f.status==='accepted').map(f=>f.user)} initialPeer={chatWith}/>} {tab==='profile'&&<Profile user={user} onSave={value=>setUser({...value,is_admin:user.is_admin})}/>} {tab==='notifications'&&<Notifications/>}{tab==='market'&&<Market user={user}/>} {tab==='moderation'&&user.is_admin&&<Moderation/>}</main></div>}</div>;
+
+export default function Community({resetToken, initialMode}: {resetToken?: string; initialMode?: AuthMode}) {
+  const [user, setUser] = useState<User | null>(null);
+  const [checking, setChecking] = useState(Boolean(getToken()));
+  const [tab, setTab] = useState<Tab>('feed');
+  const [friends, setFriends] = useState<Friend[]>([]);
+  const [chatWith, setChatWith] = useState<User | null>(null);
+  const [unread, setUnread] = useState(0);
+  const [notice, setNotice] = useState('');
+  const [error, setError] = useState('');
+
+  // Reia sesiunea salvată, dacă există.
+  useEffect(() => {
+    if (!getToken()) return;
+    api<User>('/me').then(setUser).catch(() => setToken('')).finally(() => setChecking(false));
+  }, []);
+
+  useEffect(() => {
+    const expired = () => { setUser(null); setFriends([]); setNotice('Sesiunea a expirat. Intră din nou în cont.'); };
+    window.addEventListener('session-expired', expired);
+    return () => window.removeEventListener('session-expired', expired);
+  }, []);
+
+  const loadFriends = useCallback(async () => {
+    try { setFriends(await api<Friend[]>('/friends')); } catch (failure) { setError((failure as Error).message); }
+  }, []);
+  const loadUnread = useCallback(async () => {
+    try { setUnread((await api<Notice[]>('/notifications')).filter(item => !item.read).length); } catch { /* indicator opțional */ }
+  }, []);
+
+  useEffect(() => { if (user) { void loadFriends(); void loadUnread(); } }, [user?.id, loadFriends, loadUnread]);
+  useEffect(() => { window.scrollTo({top: 0}); }, [tab]);
+
+  function go(next: Tab) { setTab(next); setError(''); }
+  function openChat(person: User) { setChatWith(person); go('chat'); }
+
+  async function logout() {
+    try { await api('/auth/logout', {method: 'POST'}); } catch { /* sesiunea poate fi deja expirată */ }
+    setToken(''); setUser(null); setFriends([]); setChatWith(null); setTab('feed');
+    setNotice('Ai ieșit din cont. Pe curând!');
+  }
+
+  if (checking) return <div className="splash"><Logo /><p className="muted">Se deschide comunitatea…</p></div>;
+
+  if (!user) {
+    return (
+      <Auth
+        resetToken={resetToken} initialMode={initialMode} notice={notice}
+        onLogin={response => { setToken(response.access_token); setUser(response.user); setNotice(''); setTab('feed'); }}
+      />
+    );
+  }
+
+  const pendingIncoming = friends.filter(friend => friend.status === 'pending' && friend.incoming).length;
+  const items = user.is_admin ? [...navigation, {id: 'moderation' as Tab, label: 'Moderare', icon: 'shield' as IconName}] : navigation;
+
+  return (
+    <div className={'app theme-' + user.theme}>
+      <a className="skip" href="#continut">Sari la conținut</a>
+      <header className="topbar">
+        <Logo href="#/comunitate" />
+        <div className="topbar-actions">
+          <button className={'icon-button badge-host' + (tab === 'notifications' ? ' is-active' : '')} onClick={() => go('notifications')}
+            aria-label={unread ? `Notificări, ${unread} necitite` : 'Notificări'}>
+            <Icon name="bell" />
+            {unread > 0 && <span className="badge">{unread > 9 ? '9+' : unread}</span>}
+          </button>
+          <button className="topbar-user" onClick={() => go('profile')} aria-label="Profilul meu">
+            <Avatar user={user} size="sm" /><span className="topbar-name">{user.display_name}</span>
+          </button>
+          <button className="icon-button" onClick={logout} aria-label="Ieși din cont" title="Ieși din cont"><Icon name="logout" /></button>
+        </div>
+      </header>
+
+      <div className="shell">
+        <nav className="sidenav" aria-label="Comunitate">
+          <div className="sidenav-profile">
+            <Avatar user={user} size="lg" />
+            <strong>{user.display_name}</strong>
+            <span className="muted">@{user.username}</span>
+          </div>
+          <ul>
+            {items.map(item => (
+              <li key={item.id}>
+                <button className={'nav-item' + (tab === item.id ? ' is-active' : '')} aria-current={tab === item.id ? 'page' : undefined} onClick={() => go(item.id)}>
+                  <span className="badge-host">
+                    <Icon name={item.icon} />
+                    {item.id === 'people' && pendingIncoming > 0 && <span className="badge badge-dot" aria-label={`${pendingIncoming} cereri noi`} />}
+                  </span>
+                  <span className="nav-label">{item.label}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </nav>
+
+        <main className={'content content-' + tab} id="continut">
+          <ErrorNotice message={error} />
+          {tab === 'feed' && <Feed user={user} />}
+          {tab === 'people' && <People user={user} friends={friends} refresh={loadFriends} openChat={openChat} />}
+          {tab === 'chat' && <Chat user={user} friends={friends.filter(f => f.status === 'accepted').map(f => f.user)} initialPeer={chatWith} openPeople={() => go('people')} />}
+          {tab === 'market' && <Market user={user} />}
+          {tab === 'notifications' && <Notifications onChange={loadUnread} />}
+          {tab === 'profile' && <Profile user={user} onSave={value => setUser({...value, is_admin: user.is_admin, email: user.email})} />}
+          {tab === 'moderation' && user.is_admin && <Moderation />}
+        </main>
+
+        <Aside friends={friends} openPeople={() => go('people')} />
+      </div>
+    </div>
+  );
 }

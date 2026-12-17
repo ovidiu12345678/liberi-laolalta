@@ -1,9 +1,10 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { api, apiConfigured, type User } from './api';
+import { api, apiConfigured, type ProfileDetails } from './api';
 import { Icon, type IconName } from './icons';
+import { BirthDateInput, CountryOptions } from './profileFields';
 import { ErrorNotice, Logo, Motif, SuccessNotice } from './ui';
 
-export type AuthResponse = {access_token: string; user: User};
+export type AuthResponse = {access_token: string; user: ProfileDetails};
 export type AuthMode = 'login' | 'register' | 'forgot' | 'reset';
 
 const titles: Record<AuthMode, [string, string]> = {
@@ -64,6 +65,7 @@ export default function Auth({onLogin, initialMode = 'login', resetToken, notice
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
+  const [birth, setBirth] = useState('');
 
   useEffect(() => { if (resetToken) setMode('reset'); }, [resetToken]);
   useEffect(() => { setNotice(externalNotice); }, [externalNotice]);
@@ -91,7 +93,9 @@ export default function Auth({onLogin, initialMode = 'login', resetToken, notice
         switchMode('login');
         setNotice(result.detail);
       } else if (mode === 'register') {
-        const payload = {username, display_name: data.get('display_name'), email: data.get('email') || null, password};
+        if (!birth) { setError('Alege ziua, luna și anul nașterii.'); return; }
+        const payload = {username, display_name: data.get('display_name'), email: data.get('email'), password,
+          birth_date: birth, city: data.get('city'), country: data.get('country'), gender: data.get('gender') || ''};
         onLogin(await api<AuthResponse>('/auth/register', {method: 'POST', body: JSON.stringify(payload)}));
       } else {
         const payload = {username: username.trim().toLowerCase(), password};
@@ -163,11 +167,39 @@ export default function Auth({onLogin, initialMode = 'login', resetToken, notice
                 {mode === 'register' && <small id="auth-username-hint" className="field-hint">Litere mici, cifre și _ (3–30 caractere). Așa te vor găsi prietenii.</small>}
               </div>
             )}
+            {mode === 'register' && (
+              <>
+                <div className="field">
+                  <span className="field-label" id="auth-birth-label">Data nașterii</span>
+                  <BirthDateInput id="auth-birth" value={birth} onChange={setBirth} required />
+                  <small className="field-hint">Trebuie să ai cel puțin 13 ani. Tu alegi apoi cine o vede pe profil.</small>
+                </div>
+                <div className="field">
+                  <label htmlFor="auth-gender">Sex <span className="muted small">(opțional)</span></label>
+                  <select id="auth-gender" name="gender" defaultValue="">
+                    <option value="">Prefer să nu spun</option>
+                    <option value="f">Femeie</option>
+                    <option value="m">Bărbat</option>
+                  </select>
+                </div>
+                <div className="field-row">
+                  <div className="field">
+                    <label htmlFor="auth-city">Oraș</label>
+                    <input id="auth-city" name="city" autoComplete="address-level2" maxLength={80} required placeholder="ex. Iași" />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="auth-country">Țară</label>
+                    <input id="auth-country" name="country" list="countries" autoComplete="country-name" maxLength={80} required defaultValue="România" />
+                    <CountryOptions />
+                  </div>
+                </div>
+              </>
+            )}
             {(mode === 'register' || mode === 'forgot') && (
               <div className="field">
                 <label htmlFor="auth-email">E-mail</label>
                 <input id="auth-email" name="email" type="email" autoComplete="email" required placeholder="adresa@exemplu.ro" aria-describedby="auth-email-hint" />
-                {mode === 'register' && <small id="auth-email-hint" className="field-hint">Îl folosim doar pentru recuperarea parolei.</small>}
+                {mode === 'register' && <small id="auth-email-hint" className="field-hint">Îți trimitem aici un cod de confirmare. Îl folosim și pentru recuperarea parolei.</small>}
               </div>
             )}
             {mode !== 'forgot' && (

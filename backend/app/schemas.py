@@ -1,8 +1,48 @@
-from typing import Literal
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+import re
+from datetime import date
+from typing import Annotated, Literal
+from pydantic import AfterValidator, BaseModel, ConfigDict, EmailStr, Field, field_validator
+from .themes import THEME_IDS
 
 Visibility = Literal["public", "friends", "private"]
-Theme = Literal["padure", "cer", "apus"]
+def _known_theme(value: str) -> str:
+    if value not in THEME_IDS:
+        raise ValueError("Tema aleasă nu există.")
+    return value
+
+Theme = Annotated[str, AfterValidator(_known_theme)]
+
+def _clean_line(value: str) -> str:
+    return " ".join(value.split())
+
+def _adult_enough(value: date | None) -> date | None:
+    if value is None:
+        return value
+    today = date.today()
+    if value.year < 1900 or value > today:
+        raise ValueError("Data nașterii nu este validă.")
+    age = today.year - value.year - ((today.month, today.day) < (value.month, value.day))
+    if age < 13:
+        raise ValueError("Trebuie să ai cel puțin 13 ani ca să îți faci cont.")
+    return value
+
+def _phone(value: str) -> str:
+    value = value.strip()
+    if value and not re.fullmatch(r"\+?[0-9][0-9 ().-]{5,24}", value):
+        raise ValueError("Numărul de telefon poate conține doar cifre, spații, +, -, ( și ).")
+    return value
+
+def _website(value: str) -> str:
+    value = value.strip()
+    if value and not re.match(r"^https?://", value, re.I):
+        value = "https://" + value
+    # Doar adrese http(s), ca linkul să nu poată rula cod în pagină.
+    if value and not re.fullmatch(r"https?://[^\s<>\"']+\.[^\s<>\"']+", value, re.I):
+        raise ValueError("Adresa site-ului nu este validă.")
+    return value
+
+Line = lambda size: Annotated[str, AfterValidator(_clean_line), Field(max_length=size)]
+BirthDate = Annotated[date | None, AfterValidator(_adult_enough)]
 
 class StrictInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -11,7 +51,11 @@ class Register(StrictInput):
     username: str = Field(pattern=r"^[a-z0-9_]{3,30}$")
     display_name: str = Field(min_length=2, max_length=60)
     password: str = Field(min_length=12, max_length=128)
-    email: EmailStr | None = None
+    email: EmailStr
+    birth_date: BirthDate = None
+    city: Line(80) = ""
+    country: Line(80) = ""
+    gender: Literal["", "f", "m"] = ""
 
     @field_validator("display_name")
     @classmethod
@@ -26,10 +70,23 @@ class Login(StrictInput):
     password: str = Field(min_length=1, max_length=128)
 
 class ProfileUpdate(StrictInput):
-    display_name: str = Field(min_length=2, max_length=60)
-    bio: str = Field(max_length=500)
-    theme: Theme
+    """Toate câmpurile sunt opționale: se schimbă doar ce trimiți."""
+    display_name: str = Field(default=None, min_length=2, max_length=60)
+    bio: str = Field(default=None, max_length=500)
+    theme: Theme = None
     avatar_id: str | None = None
+    cover_id: str | None = None
+    birth_date: BirthDate = None
+    city: Line(80) = None
+    country: Line(80) = None
+    education: Line(300) = None
+    occupation: Line(120) = None
+    phone: Annotated[str, AfterValidator(_phone), Field(max_length=30)] = None
+    contact_email: EmailStr | Literal[""] = None
+    website: Annotated[str, AfterValidator(_website), Field(max_length=200)] = None
+    contact_visibility: Visibility = None
+    gender: Literal["", "f", "m"] = None
+    personalized_ads: bool = None
 
     @field_validator("display_name")
     @classmethod
@@ -58,8 +115,21 @@ class PublicUser(BaseModel):
     username: str
     display_name: str
     bio: str
-    theme: Theme
+    theme: str
     avatar_id: str | None
+    cover_id: str | None
+    city: str
+    country: str
+
+class ProfileDetails(PublicUser):
+    """Profilul complet; contactul și data nașterii apar doar celor care au voie să le vadă."""
+    education: str
+    occupation: str
+    birth_date: date | None = None
+    phone: str = ""
+    contact_email: str = ""
+    website: str = ""
+    contact_visible: bool = False
 
 class PostOutput(BaseModel):
     id: int
@@ -68,4 +138,13 @@ class PostOutput(BaseModel):
     created_at: str
     author: PublicUser
     media_id: str | None
+    attachment: dict | None = None
     moderation_status: str
+    likes: int = 0
+    comments: int = 0
+    liked: bool = False
+    saved: bool = False
+    reaction: str | None = None
+    top_reactions: list[str] = []
+    topics: list[str] = []
+    reasons: list[str] = []

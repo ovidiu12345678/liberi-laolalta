@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { mediaBlob, upload, type AttachmentData, type Post, type User } from './api';
+import { mediaBlob, mediaLink, upload, type AttachmentData, type Post, type User } from './api';
 import { Icon, type IconName } from './icons';
 
 export const visibilityLabels: Record<Post['visibility'], string> = {public: 'Public', friends: 'Doar prieteni', private: 'Doar eu'};
@@ -23,7 +23,7 @@ export function Motif({className = ''}: {className?: string}) {
 export function Avatar({user, size = 'md'}: {user: User; size?: 'sm' | 'md' | 'lg' | 'xl'}) {
   const initials = user.display_name.split(/\s+/).map(part => part[0]).join('').slice(0, 2).toLocaleUpperCase('ro');
   return (
-    <span className={`avatar avatar-${size} theme-${user.theme}`}>
+    <span className={`avatar avatar-${size}`}>
       {user.avatar_id ? <Attachment id={user.avatar_id} imageOnly /> : initials}
     </span>
   );
@@ -41,20 +41,47 @@ export function PageHeader({eyebrow, title, children}: {eyebrow?: string; title:
   );
 }
 
-export function Attachment({id, data, imageOnly = false}: {id: string; data?: AttachmentData; imageOnly?: boolean}) {
+/** Încarcă un fișier protejat (cu sesiunea) și îl oferă ca adresă locală. */
+export function useMedia(id: string | null) {
   const [url, setUrl] = useState('');
   const [failed, setFailed] = useState(false);
   useEffect(() => {
+    setFailed(false);
+    setUrl('');
+    if (!id) return;
     let objectUrl = '';
     let disposed = false;
     const controller = new AbortController();
-    setFailed(false);
-    setUrl('');
     mediaBlob(id, controller.signal)
       .then(result => { objectUrl = result; if (disposed) URL.revokeObjectURL(result); else setUrl(result); })
       .catch(() => { if (!controller.signal.aborted) setFailed(true); });
     return () => { disposed = true; controller.abort(); if (objectUrl) URL.revokeObjectURL(objectUrl); };
   }, [id]);
+  return {url, failed};
+}
+
+/** Videoclip redat direct de pe server (cu adresă semnată), ca să pornească imediat și să se poată derula. */
+export function VideoPlayer({id}: {id: string}) {
+  const [url, setUrl] = useState('');
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let active = true;
+    setUrl(''); setFailed(false);
+    mediaLink(id).then(value => { if (active) setUrl(value); }).catch(() => { if (active) setFailed(true); });
+    return () => { active = false; };
+  }, [id]);
+  if (failed) return <span className="muted small">Videoclip indisponibil</span>;
+  if (!url) return <span className="media-loading" aria-label="Se încarcă videoclipul" />;
+  return <video className="media-video" src={url} controls playsInline preload="metadata" />;
+}
+
+export function Attachment({id, data, imageOnly = false}: {id: string; data?: AttachmentData | null; imageOnly?: boolean}) {
+  if (data?.mime.startsWith('video/')) return <VideoPlayer id={id} />;
+  return <FileAttachment id={id} data={data || undefined} imageOnly={imageOnly} />;
+}
+
+function FileAttachment({id, data, imageOnly}: {id: string; data?: AttachmentData; imageOnly: boolean}) {
+  const {url, failed} = useMedia(id);
 
   if (failed) return <span className="muted small">Fișier indisponibil</span>;
   if (!url) return <span className="media-loading" aria-label="Se încarcă" />;
@@ -73,18 +100,23 @@ export function Attachment({id, data, imageOnly = false}: {id: string; data?: At
   );
 }
 
-export function UploadButton({onUploaded, onError, imagesOnly = false, disabled = false}: {
-  onUploaded: (file: AttachmentData) => void; onError: (message: string) => void; imagesOnly?: boolean; disabled?: boolean;
+const imageTypes = '.jpg,.jpeg,.png,.webp';
+const videoTypes = '.mp4,.m4v,.mov,.webm,video/mp4,video/quicktime,video/webm';
+
+export function UploadButton({onUploaded, onError, imagesOnly = false, visual = false, disabled = false, text, icon, className = 'tool-button'}: {
+  onUploaded: (file: AttachmentData) => void; onError: (message: string) => void; imagesOnly?: boolean; visual?: boolean; disabled?: boolean;
+  text?: string; icon?: IconName; className?: string;
 }) {
   const [busy, setBusy] = useState(false);
-  const label = imagesOnly ? 'Adaugă o fotografie' : 'Atașează un fișier';
+  const label = text || (imagesOnly ? 'Adaugă o fotografie' : visual ? 'Adaugă o fotografie sau un videoclip' : 'Atașează un fișier');
+  const accept = imagesOnly ? imageTypes : visual ? imageTypes + ',' + videoTypes : imageTypes + ',' + videoTypes + ',.pdf,.txt,.zip,.docx,.xlsx';
   return (
-    <label className={'tool-button' + (busy || disabled ? ' is-disabled' : '')} title={label}>
-      <Icon name={imagesOnly ? 'image' : 'clip'} />
-      <span className="tool-label">{busy ? 'Se încarcă…' : imagesOnly ? 'Fotografie' : 'Fișier'}</span>
+    <label className={className + (busy || disabled ? ' is-disabled' : '')} title={label}>
+      <Icon name={icon || (imagesOnly || visual ? 'image' : 'clip')} />
+      <span className="tool-label">{busy ? 'Se încarcă…' : text || (imagesOnly ? 'Fotografie' : visual ? 'Foto / video' : 'Fișier')}</span>
       <input
         className="sr-only" type="file" aria-label={label} disabled={busy || disabled}
-        accept={imagesOnly ? '.jpg,.jpeg,.png,.webp' : '.jpg,.jpeg,.png,.webp,.pdf,.txt,.zip,.docx,.xlsx'}
+        accept={accept}
         onChange={async event => {
           const file = event.target.files?.[0];
           event.target.value = '';

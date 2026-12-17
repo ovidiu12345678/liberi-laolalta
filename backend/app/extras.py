@@ -1,19 +1,19 @@
 import hashlib
+import hmac
 import json
 import os
 import secrets
 import smtplib
-import ssl
 import time
-from email.message import EmailMessage
 from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import EmailStr, Field
 from sqlalchemy import delete, select
-from .models import AuthSession, Notification, PasswordReset, Post, Report, User
+from .emails import deliver, reset_email, verification_email, welcome_email
+from .models import AuthSession, EmailVerification, Notification, PasswordReset, Post, Report, User
 from .permissions import blocked, visible_posts
 from .schemas import StrictInput
-from .security import current_user, db_session, hasher, limit_auth
+from .security import current_user, db_session, hasher, limit_auth, signed_in_user
 
 router = APIRouter(prefix="/api/v1")
 
@@ -24,21 +24,55 @@ class ResetPassword(StrictInput):
     token: str = Field(min_length=30, max_length=200)
     password: str = Field(min_length=12, max_length=128)
 
-def send_reset(email, token, folder):
-    url = os.getenv("FRONTEND_URL", "http://127.0.0.1:5173/").rstrip("/") + "/#/reset?token=" + token
-    message = EmailMessage()
-    message["Subject"] = "Schimbarea parolei — Liberi laolaltă"
-    message["From"] = os.getenv("SMTP_FROM", "noreply@example.invalid")
-    message["To"] = email
-    message.set_content("Ai cerut schimbarea parolei. Linkul expiră în 20 de minute:\n" + url + "\nDacă nu ai cerut schimbarea, ignoră acest mesaj.")
-    if os.getenv("EMAIL_DELIVERY", "file") == "smtp":
-        with smtplib.SMTP(os.environ["SMTP_HOST"], int(os.getenv("SMTP_PORT", "587")), timeout=15) as smtp:
-            smtp.starttls(context=ssl.create_default_context())
-            smtp.login(os.environ["SMTP_USER"], os.environ["SMTP_PASSWORD"])
-            smtp.send_message(message)
-    else:
-        folder.mkdir(parents=True, exist_ok=True)
-        (folder / (secrets.token_hex(16) + ".eml")).write_text(message.as_string(), encoding="utf-8")
+class VerifyInput(StrictInput):
+    code: str = Field(pattern=r"^\s*\d{6}\s*$")
+
+def code_digest(request, user_id, code):
+    return hmac.new(request.app.state.jwt_secret.encode(), f"{user_id}:{code.strip()}".encode(), hashlib.sha256).hexdigest()
+
+def send_verification_code(request, db, user):
+    """Generează un cod nou de 6 cifre (valabil 15 minute) și îl trimite pe e-mail. Întoarce False dacă trimiterea a eșuat."""
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    db.execute(delete(EmailVerification).where(EmailVerification.user_id == user.id))
+    db.add(EmailVerification(user_id=user.id, code_hash=code_digest(request, user.id, code), expires_at=int(time.time()) + 900))
+    db.commit()
+    try:
+        deliver(verification_email(user.email, user.display_name, code), request.app.state.outbox_dir)
+        return True
+    except (OSError, KeyError, smtplib.SMTPException):
+        request.app.state.delivery_failures += 1
+        return False
+
+@router.post("/auth/verify-email")
+def verify_email(payload: VerifyInput, request: Request, user=Depends(signed_in_user), db=Depends(db_session)):
+    if user.email_verified:
+        return {"detail": "Adresa este deja confirmată."}
+    request.app.state.limiter.check("verify:" + str(user.id), limit=10)
+    record = db.get(EmailVerification, user.id)
+    if not record or record.expires_at <= time.time() or record.attempts >= 5:
+        raise HTTPException(400, "Codul a expirat. Cere un cod nou.")
+    if not hmac.compare_digest(record.code_hash, code_digest(request, user.id, payload.code)):
+        record.attempts += 1
+        db.commit()
+        left = 5 - record.attempts
+        raise HTTPException(400, f"Codul nu este corect. Mai ai {left} încercări." if left else "Codul nu este corect. Cere un cod nou.")
+    user.email_verified = True
+    db.delete(record)
+    db.commit()
+    try:
+        deliver(welcome_email(user.email, user.display_name), request.app.state.outbox_dir)
+    except (OSError, KeyError, smtplib.SMTPException):
+        request.app.state.delivery_failures += 1
+    return {"detail": "Adresa a fost confirmată. Bun venit!"}
+
+@router.post("/auth/resend-code")
+def resend_code(request: Request, user=Depends(signed_in_user), db=Depends(db_session)):
+    if user.email_verified:
+        return {"detail": "Adresa este deja confirmată."}
+    request.app.state.limiter.check("resend:" + str(user.id), limit=3, seconds=600)
+    if not send_verification_code(request, db, user):
+        raise HTTPException(503, "Nu am putut trimite e-mailul acum. Încearcă din nou peste câteva minute.")
+    return {"detail": f"Ți-am trimis un cod nou pe {user.email}."}
 
 @router.post("/auth/forgot-password", dependencies=[Depends(limit_auth)], status_code=202)
 def forgot_password(payload: ResetRequest, request: Request, db=Depends(db_session)):
@@ -50,7 +84,7 @@ def forgot_password(payload: ResetRequest, request: Request, db=Depends(db_sessi
         db.add(PasswordReset(token_hash=digest, user_id=user.id, expires_at=int(time.time()) + 1200))
         db.commit()
         try:
-            send_reset(user.email, token, request.app.state.outbox_dir)
+            deliver(reset_email(user.email, user.display_name, token), request.app.state.outbox_dir)
         except (OSError, KeyError, smtplib.SMTPException):
             # Keep the public answer identical for existing and unknown addresses.
             request.app.state.delivery_failures += 1
@@ -124,3 +158,6 @@ def moderate(post_id: int, payload: ModerationInput, user=Depends(admin_user), d
         report.status = "resolved"
     db.commit()
     return {"status": post.moderation_status}
+
+
+

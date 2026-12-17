@@ -71,7 +71,13 @@ def optional_user(request: Request, credentials: HTTPAuthorizationCredentials | 
     except (jwt.InvalidTokenError, ValueError, TypeError, KeyError):
         raise HTTPException(401, "Sesiunea a expirat. Autentifică-te din nou.", headers={"WWW-Authenticate": "Bearer"})
 
-def current_user(user=Depends(optional_user)):
+def signed_in_user(user=Depends(optional_user)):
+    """Orice cont autentificat, chiar dacă adresa de e-mail nu e încă confirmată."""
     if user is None:
         raise HTTPException(401, "Autentifică-te pentru a continua.", headers={"WWW-Authenticate": "Bearer"})
+    return user
+
+def current_user(user=Depends(signed_in_user)):
+    if not user.email_verified:
+        raise HTTPException(403, "Confirmă mai întâi adresa de e-mail cu codul primit.")
     return user

@@ -1,0 +1,24 @@
+# Baza de date MySQL pentru dezvoltare locală.
+# Pornire: docker compose up -d   (parolele vin din fișierul .env de lângă acest fișier)
+services:
+  mysql:
+    image: mysql:8.4
+    container_name: liberi-mysql
+    restart: unless-stopped
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_0900_ai_ci"]
+    environment:
+      MYSQL_DATABASE: liberi
+      MYSQL_USER: liberi
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Setează MYSQL_PASSWORD în .env}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Setează MYSQL_ROOT_PASSWORD în .env}
+    ports:
+      - "127.0.0.1:3306:3306"
+    volumes:
+      - liberi-mysql:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 5s
+      retries: 20
+
+volumes:
+  liberi-mysql:
